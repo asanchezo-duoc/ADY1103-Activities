@@ -155,17 +155,36 @@ def apagar_todo(token: str) -> None:
         aplicar(escenario, False, token)
 
 
+def sitio_responde(url: str, espera_max: float = 90.0):
+    """Espera a que el sitio publico responda a traves de HAProxy.
+
+    Justo despues de 'docker compose up', las plataformas ya estan healthy pero
+    HAProxy necesita un par de chequeos (unos 10 s) para marcarlas UP, y mientras
+    tanto responde 503. Por eso se reintenta en vez de fallar al primer intento.
+    """
+    limite = time.monotonic() + espera_max
+    aviso = False
+    while True:
+        try:
+            with urllib.request.urlopen(f"{url}/health", timeout=5) as resp:
+                return True, f"HTTP {resp.status}"
+        except Exception as exc:
+            ultimo = str(exc)
+        if time.monotonic() >= limite or detener.is_set():
+            return False, f"SIN RESPUESTA ({ultimo})"
+        if not aviso:
+            print(f"   sitio publico  {url:<28} aun no responde ({ultimo}). Reintentando hasta {espera_max:.0f} s...")
+            aviso = True
+        time.sleep(3)
+
+
 def verificar(url: str, token: str) -> bool:
     """Antes de empezar: el sitio responde y el token sirve en cada plataforma."""
     print(" Verificando el entorno...")
-    todo_ok = True
 
-    try:
-        with urllib.request.urlopen(f"{url}/health", timeout=5) as resp:
-            print(f"   sitio publico  {url:<28} HTTP {resp.status}")
-    except Exception as exc:
-        print(f"   sitio publico  {url:<28} SIN RESPUESTA ({exc})")
-        todo_ok = False
+    ok_sitio, detalle = sitio_responde(url)
+    print(f"   sitio publico  {url:<28} {detalle}")
+    todo_ok = ok_sitio
 
     for plataforma in PLATAFORMAS:
         destino = direccion(plataforma)
@@ -257,6 +276,9 @@ def imprimir_plan(velocidad: float) -> None:
 
 
 def main() -> int:
+    # Salida linea a linea aunque se redirija a un archivo (nohup, tee): sin
+    # esto Python acumula el texto y no se ve el avance hasta el final.
+    sys.stdout.reconfigure(line_buffering=True)
     raiz_caso = Path(__file__).resolve().parents[2]  # Casos/AndysMotors
     parser = argparse.ArgumentParser(
         description="Reproduce el incidente INC-2026-1114 de Andys Motors.",
